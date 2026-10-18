@@ -19,15 +19,43 @@
 #pragma once 
 #include <juce_core/juce_core.h>
 
-#define IDS_VERSION "B"
-const int NUMBER_OF_CONTROL_BUSES = 32;
-const int HOST_TEMPO_BUS_BASE = NUMBER_OF_CONTROL_BUSES; // buses 32-35
+// mycelium: "M1" is this fork's state. It is PluginCollider's "B" tree plus a
+// stored gain (root `gain`), 62 control buses whose `cbValue` is applied when
+// the nodes start, `synthLegato`/`synthPitched` on a note node, and
+// `buffers` (sample data the nodes read). A "B" state still loads.
+#define IDS_VERSION "M1"
+#define IDS_VERSION_PLUGINCOLLIDER "B"
+// 62, because Live shows a VST3's parameters on its own only when there are
+// at most 64: Gain, these, and JUCE's Bypass. With 64 buses Live 12.4 showed
+// none at all ("Device On" alone). The ParamIDs cb0..cb61 never change.
+const int NUMBER_OF_CONTROL_BUSES = 62;
+const int HOST_TEMPO_BUS_BASE = 64; // buses 64-67, clear of the control buses
+// scsynth's control block. The render runs at 64 and so does the plug-in,
+// whatever the host's buffer: kr units then run at the render's rate, and a
+// note lands in the 64-sample block the render would start it in.
+const int SC_BLOCK = 64;
+// scsynth's hardware buses, the same whatever the host enables: outputs 0-7
+// (0-1 the main output, then the three optional pairs), the host's input on
+// 8-9 and the sidechain on 10-11. A state's nodes name these numbers.
+const int SC_NUM_OUTPUTS = 8;
+const int SC_NUM_INPUTS = 4;
+const int SC_INPUT_BUS = SC_NUM_OUTPUTS;          // 8-9
+const int SC_SIDECHAIN_BUS = SC_NUM_OUTPUTS + 2;  // 10-11
 
 namespace IDs {
 #define DECLARE_ID(name) const juce::Identifier name (#name);
     DECLARE_ID(root)
     DECLARE_ID(version)
     DECLARE_ID(udpport)
+    DECLARE_ID(gain)
+    DECLARE_ID(buffers)
+        DECLARE_ID(buffer)
+            DECLARE_ID(bufNum)
+            DECLARE_ID(bufChannels)
+            DECLARE_ID(bufFrames)
+            DECLARE_ID(bufRate)
+            DECLARE_ID(bufData)
+            DECLARE_ID(bufSha)
     DECLARE_ID(controlbuses)
         DECLARE_ID(controlbus)
             DECLARE_ID(cbName)
@@ -47,6 +75,8 @@ namespace IDs {
     DECLARE_ID(synthBlob)
     DECLARE_ID(synthNoteRange)
     DECLARE_ID(synthMono)
+    DECLARE_ID(synthLegato)
+    DECLARE_ID(synthPitched)
 
     DECLARE_ID(parameters)
         DECLARE_ID(parameter)

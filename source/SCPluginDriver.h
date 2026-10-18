@@ -16,6 +16,8 @@ class SC_PluginAudioDriver : public SC_AudioDriver {
   public:
     SC_PluginAudioDriver(struct World *inWorld);
     virtual ~SC_PluginAudioDriver();
-    int callback(juce::AudioBuffer<float> &buffer,
-                 juce::MidiBuffer &midiMessages);
+    /** One scsynth control block: `in`/`out` hold exactly mBufLength frames
+     * per channel. The caller performs a block's note events first, with
+     * mSampleOffset set (SCProcess::rt_runBlock). */
+    void runBlock(const float *const *in, int numIn, float *const *out, int numOut);
 };

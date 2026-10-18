@@ -122,6 +122,14 @@ class PluginColliderAudioProcessor : public juce::AudioProcessor,
      */
     void rt_loadSynthDef(juce::ValueTree root);
 
+    /**
+     * Load the state's sample buffers into the world: each `buffer` carries
+     * its float32 frames (`bufData`), or names a bank file by its sha256
+     * (`bufSha`), found in the bank folder (bankFolder()).
+     */
+    void rt_loadBuffers(juce::ValueTree buffers);
+    static juce::File bankFolder();
+
     juce::MidiKeyboardState midiKeyboardState;
 
     juce::AudioProcessLoadMeasurer *getLoadMeasurer() {
@@ -164,7 +172,42 @@ class PluginColliderAudioProcessor : public juce::AudioProcessor,
 
     void setControlBusValue(int busIdx, float value) const;
 
+    /** How many output samples were not finite and became silence. */
+    std::atomic<int> nonFinite { 0 };
+    /** The CPU watchdog has muted this instance. */
+    std::atomic<bool> watchdogTripped { false };
+
   private:
+    static constexpr int MAX_CHANNELS = 8;
+    static constexpr int MAX_PENDING = 1024;
+    static constexpr float OUTPUT_CEILING = 4.0f;
+    static constexpr double WATCHDOG_RATIO = 4.0;
+    static constexpr int WATCHDOG_BLOCKS = 64;
+
+    // The host's buffer, cut into SC_BLOCK frames: what has come in of the
+    // block being filled, and the last block's output going out. The plug-in
+    // reports SC_BLOCK samples of latency for it.
+    float inAccum[MAX_CHANNELS][SC_BLOCK] = {};
+    float outAccum[MAX_CHANNELS][SC_BLOCK] = {};
+    int fill = 0;
+    bool wasPlaying = false;
+    int overBudget = 0;
+
+    struct PendingEvent {
+        juce::uint8 data[3];
+        int size;
+        int offset;
+        bool isOff() const {
+            return (data[0] & 0xf0) == 0x80 || ((data[0] & 0xf0) == 0x90 && data[2] == 0);
+        }
+    };
+    PendingEvent pending[MAX_PENDING];
+    int pendingCount = 0;
+
+    void rt_runPendingBlock();
+    void rt_applyControlBuses();
+    void rt_guardOutput(juce::AudioBuffer<float> &buffer);
+
     CommandFifo<PluginColliderAudioProcessor> command;
     juce::AudioParameterFloat *gain;
     ControlBusParameter *controlBus[NUMBER_OF_CONTROL_BUSES];

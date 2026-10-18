@@ -90,8 +90,25 @@ public:
 
 class MidiNode : public SynthNode {
     int lowNote = 0, highNote = 127, freqIdx = -1, velocityIdx = -1, gateIdx = -1;
-    bool mono = false, legato = false;
-    int activeSynths[127] = { 0 };
+    bool mono = false, legato = false, pitched = true;
+    int activeSynths[128] = { 0 };
+    // legato (mycelium's `legato` voice): a run of tied notes is one node.
+    int legatoNode = 0, held = 0;
+    bool releasePending = false;
+
+    void setNoteValues(SCProcess &superCollider, int node, int note, float velocity) {
+        if ( freqIdx != -1 && pitched ) {
+            superCollider.rt_setNodeValue(node, freqIdx, juce::MidiMessage::getMidiNoteInHertz(note));
+        }
+        if ( velocityIdx != -1 ) {
+            superCollider.rt_setNodeValue(node, velocityIdx, velocity);
+        }
+    }
+
+    void release(SCProcess &superCollider, int node) {
+        if ( node != 0 && gateIdx != -1 && superCollider.rt_getNode(node).isValid() )
+            superCollider.rt_setNodeValue(node, gateIdx, 0);
+    }
 
 public:
     MidiNode(juce::ValueTree &vt, int parentid) : SynthNode(vt, parentid) {
@@ -100,15 +117,15 @@ public:
         token.addTokens(range, " ");
         lowNote = token[0].getIntValue();
         highNote = token[1].getIntValue();
-        // mono = vt[IDs::mono];
-        // legato = vt[IDs::legato];
+        legato = static_cast<bool>(vt.getProperty(IDs::synthLegato, false));
+        pitched = static_cast<bool>(vt.getProperty(IDs::synthPitched, true));
 
         juce::ValueTree parameters = vt.getChildWithName(IDs::parameters);
         for(int i=0;i< parameters.getNumChildren(); i++) {
             juce::ValueTree param = parameters.getChild(i);
 
             juce::String pName = param.getProperty(IDs::pName);
-            if ( pName == "freq" ) {
+            if ( pName == "freq" && pitched ) {
                 freqIdx = i;
                 continue;
             }
@@ -136,18 +153,35 @@ public:
         type = NodeType::Note;
     }
 
+    /**
+     * A note starts a node, as the render's /s_new does. A note still sounding
+     * on the same key is released, never cut: its tail plays on as the
+     * render's would. On a legato node, a note that starts while another is
+     * held, or on the sample the last one ended, ties into the running node.
+     */
     void noteOn(SCProcess &superCollider, int note, float velocity) {
         if ( note < lowNote || note > highNote )
             return;
 
-        int lastNode = activeSynths[note];
-        if ( lastNode != 0 ) {
-            if ( superCollider.rt_getNode(lastNode).isValid() ) {
-                if ( gateIdx != -1 ) {
-                    superCollider.rt_freeNode(lastNode);
-                }
-            }
+        if ( legato && legatoNode != 0 && (held > 0 || releasePending)
+                && superCollider.rt_getNode(legatoNode).isValid() ) {
+            releasePending = false;
+            if ( activeSynths[note] != legatoNode )
+                held++;
+            activeSynths[note] = legatoNode;
+            setNoteValues(superCollider, legatoNode, note, velocity);
+            return;
         }
+        if ( legato && releasePending ) {
+            release(superCollider, legatoNode);
+            releasePending = false;
+            legatoNode = 0;
+            held = 0;
+        }
+
+        int lastNode = activeSynths[note];
+        if ( lastNode != 0 )
+            release(superCollider, lastNode);
 
         int node = superCollider.rt_newSynth((int *) synthName, -1, nodeid);
         if ( node == 0 )
@@ -160,38 +194,56 @@ public:
         for(const auto &p: precompiledMapValue) {
             superCollider.rt_setNodeValue(node, p.first, p.second);
         }
-        if ( freqIdx != -1 ) {
-            superCollider.rt_setNodeValue(node, freqIdx, juce::MidiMessage::getMidiNoteInHertz(note));
-        }
-        if ( velocityIdx != -1 ) {
-            superCollider.rt_setNodeValue(node, velocityIdx, velocity);
+        setNoteValues(superCollider, node, note, velocity);
+        if ( legato ) {
+            legatoNode = node;
+            held = 1;
         }
     }
 
     /**
-     * Trigger gate = 0 for midi note off
+     * Trigger gate = 0 for midi note off. A legato run's last note-off waits
+     * until every event at its sample is in (endOfInstant), in case the next
+     * note starts there and ties.
      */
     void noteOff(SCProcess &superCollider, int note) {
         if ( note < lowNote || note > highNote )
             return;
-        if ( activeSynths[note] != 0 ) {
-            if ( superCollider.rt_getNode(activeSynths[note]).isValid() && gateIdx != -1 ) {
-                superCollider.rt_setNodeValue(activeSynths[note], gateIdx, 0);
+        int node = activeSynths[note];
+        if ( node == 0 )
+            return;
+        activeSynths[note] = 0;
+        if ( legato && node == legatoNode ) {
+            if ( --held <= 0 ) {
+                held = 0;
+                releasePending = true;
             }
+            return;
+        }
+        release(superCollider, node);
+    }
+
+    /** Every event at one sample has been performed. */
+    void endOfInstant(SCProcess &superCollider) {
+        if ( releasePending ) {
+            release(superCollider, legatoNode);
+            releasePending = false;
+            legatoNode = 0;
+            held = 0;
         }
     }
 
-    /**
-     * Ignore gate message, kill the node
-     */
-    void nodeOff(SCProcess &superCollider, int note) {
-        if ( note < lowNote || note > highNote )
-            return;
-        superCollider.rt_freeNode(activeSynths[note]);
+    /** Release every sounding note, as a note-off would. */
+    void allNotesOff(SCProcess &superCollider) {
+        for(int i=0;i<128;i++) {
+            if ( activeSynths[i] != 0 )
+                noteOff(superCollider, i);
+        }
+        endOfInstant(superCollider);
     }
 
     void panic(SCProcess &superCollider) {
-        for(int i=0;i<127;i++) {
+        for(int i=0;i<128;i++) {
             if ( activeSynths[i] != 0 ) {
                 if ( superCollider.rt_getNode(activeSynths[i]).isValid() ) {
                     superCollider.rt_freeNode(activeSynths[i]);
@@ -199,7 +251,9 @@ public:
                 activeSynths[i] = 0;
             }
         }
-
+        legatoNode = 0;
+        held = 0;
+        releasePending = false;
     }
 };
 
@@ -270,25 +324,23 @@ public:
         }
     }
 
-    void rt_processMidiMessages(SCProcess &superCollider, juce::MidiBuffer &midiMessages) {
-        int scheduledNote[128] = { 0 };
-
-        for (const auto meta : midiMessages) {
-            const auto msg = meta.getMessage();
-            int note = msg.getNoteNumber();
-            if ( msg.isNoteOn() ) {
-                scheduledNote[note] = 1;
-                for(auto midinote: midinodes) {
-                    midinote->noteOn(superCollider, note, msg.getFloatVelocity());
-                }
-            } else if ( msg.isNoteOff() ) {
-                for(auto midinote: midinodes) {
-                    if ( scheduledNote[note] == 0 )
-                        midinote->noteOff(superCollider, note);
-                    else
-                        midinote->nodeOff(superCollider, note);
-                }
-            }
+    /** One MIDI event, performed now (the caller has set the sample offset). */
+    void rt_processMidiMessage(SCProcess &superCollider, const juce::MidiMessage &msg) {
+        if ( msg.isNoteOn() ) {
+            for(auto midinote: midinodes)
+                midinote->noteOn(superCollider, msg.getNoteNumber(), msg.getFloatVelocity());
+        } else if ( msg.isNoteOff() ) {
+            for(auto midinote: midinodes)
+                midinote->noteOff(superCollider, msg.getNoteNumber());
+        } else if ( msg.isAllNotesOff() || msg.isAllSoundOff() ) {
+            for(auto midinote: midinodes)
+                midinote->allNotesOff(superCollider);
         }
+    }
+
+    /** Every event at one sample has been performed. */
+    void rt_endOfInstant(SCProcess &superCollider) {
+        for(auto midinote: midinodes)
+            midinote->endOfInstant(superCollider);
     }
 };

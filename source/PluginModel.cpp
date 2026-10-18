@@ -27,15 +27,23 @@ void PluginColliderAudioProcessor::getStateInformation(juce::MemoryBlock &destDa
             cb.setProperty(IDs::cbValue, dawValue, nullptr);
         }
     }
+    pluginState.setProperty(IDs::gain, gain->get(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(pluginState.createXml());
     copyXmlToBinary(*xml, destData);
 }
 
 void PluginColliderAudioProcessor::setStateInformation(const void *data, int sizeInBytes) {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if ( xmlState == nullptr ) {
+        logger.scprintf("The saved state is not one this plug-in reads\n");
+        return;
+    }
     juce::ValueTree tmpState = juce::ValueTree::fromXml(*xmlState);
 
-    if ( tmpState.getProperty(IDs::version) != IDS_VERSION ) {
+    // M1 is this fork's; B is PluginCollider 0.5's, whose Gain was not saved
+    // and sat at 0.5 (a set written for it doubles its output itself).
+    const juce::var version = tmpState.getProperty(IDs::version);
+    if ( version != IDS_VERSION && version != IDS_VERSION_PLUGINCOLLIDER ) {
         resetPluginState();
     } else {
         pluginState.removeAllChildren(nullptr);
@@ -65,8 +73,13 @@ void PluginColliderAudioProcessor::setStateInformation(const void *data, int siz
         updateHostDisplay(details);
     }
 
+    float savedGain = pluginState.getProperty(IDs::gain,
+        version == IDS_VERSION_PLUGINCOLLIDER ? 0.5f : 1.0f);
+    gain->setValueNotifyingHost(gain->convertTo0to1(savedGain));
+
     execSyncWorld([this]() {
         rt_loadSynthDef(pluginState.getChildWithName(IDs::rootnode));
+        rt_loadBuffers(pluginState.getChildWithName(IDs::buffers));
     });
     reloadNodeContainer();
 }
@@ -77,19 +90,15 @@ void PluginColliderAudioProcessor::resetPluginState() {
 
     juce::ValueTree srvRoot = juce::ValueTree(IDs::srvRoot);
     juce::PropertiesFile *prop = appProp.getUserSettings();
-    srvRoot.setProperty(IDs::srvMaxWireBufs, prop->getIntValue("srvMaxWireBufs", 64), nullptr);
-    srvRoot.setProperty(IDs::srvRealTimeMemorySize, prop->getIntValue("srvRealTimeMemorySize", 8192), nullptr);
+    srvRoot.setProperty(IDs::srvMaxWireBufs, prop->getIntValue("srvMaxWireBufs", 1024), nullptr);
+    srvRoot.setProperty(IDs::srvRealTimeMemorySize, prop->getIntValue("srvRealTimeMemorySize", 32768), nullptr);
     srvRoot.setProperty(IDs::srvNumBuffers, prop->getIntValue("srvNumBuffers", 1024), nullptr);
     srvRoot.setProperty(IDs::srvMaxLogins, prop->getIntValue("srvMaxLogins", 32), nullptr);
     srvRoot.setProperty(IDs::srvAlwaysSyncNodes, true, nullptr);
 
-#ifdef WIN32
-    juce::String pluginPath = prop->getValue("pluginPath", "C:\\Program Files\\SuperCollider\\plugins");
-#elif __APPLE__
-    juce::String pluginPath = prop->getValue("pluginPath", "/Applications/SuperCollider.app/Contents/Resources/plugins");
-#else
-    juce::String pluginPath = prop->getValue("pluginPath", "/usr/lib/SuperCollider/plugins");
-#endif
+    // Every unit mycelium names is linked in (SC_Lib_Cintf.cpp). A path is
+    // only read when one is set; an empty one loads nothing from disk.
+    juce::String pluginPath = prop->getValue("pluginPath", "");
     srvRoot.setProperty(IDs::srvPluginPath, pluginPath, nullptr);
 
     juce::String synthDefPath = prop->getValue("synthPath", "");
@@ -115,6 +124,7 @@ void PluginColliderAudioProcessor::resetPluginState() {
 
     pluginState.setProperty(IDs::nodeCount , 1000, nullptr);
     pluginState.setProperty(IDs::version, IDS_VERSION, nullptr);
+    pluginState.setProperty(IDs::gain, 1.0f, nullptr);
     pluginState.addListener(this);
 }
 

@@ -34,8 +34,10 @@
 
 #include "NodeContainer.h"
 
-const int kDefaultNumWireBufs = 64;
-const int kDefaultRtMemorySize = 8192;
+// mycelium: a model-written def is larger than a hand-made one; the render
+// runs 1024 wire buffers. Real-time memory is capped per instance (P §4.1).
+const int kDefaultNumWireBufs = 1024;
+const int kDefaultRtMemorySize = 32768;
 
 // Needed to load UIUGenJUCE in static plugins
 extern void UIUGens_Load(InterfaceTable* table);
@@ -166,15 +168,10 @@ bool SCProcess::setup(float sampleRate, int buffSize, int numInputs, int numOutp
         bool same = true;
 
         same &= sampleRate == world->mSampleRate;
-        same &= buffSize == world->mBufLength;
         same &= numInputs == world->mNumInputs;
         same &= numOutputs == world->mNumOutputs;
         if (same)
             return false;
-    }
-
-    if ( ! juce::isPowerOfTwo(buffSize) ) {
-        logger.scprintf("Warning: your DAW latency settings is not based on the power of two. Some SC plugins might not work properly.\n");
     }
 
     this->sampleRate = sampleRate;
@@ -203,8 +200,9 @@ void SCProcess::bootServer() {
 
     WorldOptions options;
     options.mPreferredSampleRate = sampleRate;
-    options.mBufLength = bufferSize;
-    options.mPreferredHardwareBufferFrameSize = bufferSize;
+    // The host's buffer is cut into SC_BLOCK frames (PluginProcessor::processBlock).
+    options.mBufLength = SC_BLOCK;
+    options.mPreferredHardwareBufferFrameSize = SC_BLOCK;
     options.mMaxWireBufs = static_cast<int>(srvconf.getProperty(IDs::srvMaxWireBufs, kDefaultNumWireBufs));
     options.mRealTimeMemorySize = static_cast<int>(srvconf.getProperty(IDs::srvRealTimeMemorySize, kDefaultRtMemorySize));
     options.mNumBuffers = static_cast<int>(srvconf.getProperty(IDs::srvNumBuffers, 8192));
@@ -253,12 +251,21 @@ void SCProcess::rt_getSynthDef(HeapStringList<64,4096> &list) {
     }
 }
 
-void SCProcess::run(juce::AudioBuffer<float> &buffer,
-                    juce::MidiBuffer &midiMessages) {
-    if (world->mRunning) {
+void SCProcess::rt_runBlock(const float *const *in, int numIn, float *const *out, int numOut) {
+    if (world != nullptr && world->mRunning) {
         SC_PluginAudioDriver *driver =
             (SC_PluginAudioDriver *)this->world->hw->mAudioDriver;
-        driver->callback(buffer, midiMessages);
+        driver->runBlock(in, numIn, out, numOut);
+    } else {
+        for (int k = 0; k < numOut; ++k)
+            memset(out[k], 0, SC_BLOCK * sizeof(float));
+    }
+}
+
+void SCProcess::rt_setSampleOffset(int offset) {
+    if (world != nullptr) {
+        world->mSampleOffset = offset;
+        world->mSubsampleOffset = 0.0f;
     }
 }
 
@@ -339,6 +346,22 @@ void SCProcess::rt_assignControlBus(int nodeId, int nodeParamIdx, int busIdx) {
     } else {
         Node_MapControl(node, nodeParamIdx, busIdx);
     }
+}
+
+bool SCProcess::rt_loadBuffer(int bufnum, int channels, int frames, double rate, const float *data) {
+    if (world == nullptr || bufnum < 0 || bufnum >= (int) world->mNumSndBufs || channels < 1 || frames < 1)
+        return false;
+    SndBuf *nrt = World_GetNRTBuf(world, bufnum);
+    float *old = nrt->data;
+    if (bufAlloc(nrt, channels, frames, rate > 0 ? rate : world->mSampleRate) != kSCErr_None)
+        return false;
+    memcpy(nrt->data, data, (size_t) channels * frames * sizeof(float));
+    SndBuf *buf = World_GetBuf(world, bufnum);
+    *buf = *nrt;
+    world->mSndBufUpdates[bufnum].writes++;
+    if (old != nullptr)
+        zfree(old);
+    return true;
 }
 
 void SCProcess::rt_dumpTree() {

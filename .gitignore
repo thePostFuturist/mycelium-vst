@@ -6,3 +6,7 @@
 
 # resource files
 Resources/*.rsrc
+build-linux/
+build-win/
+build-mac/
+build-*.log

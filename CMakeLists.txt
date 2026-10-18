@@ -4,9 +4,17 @@ cmake_minimum_required(VERSION 3.5)
 # `project()` command. `project()` sets up some helpful variables that describe source/binary
 # directories, and the current project version. This is a standard CMake command.
 
-project(PluginCollider VERSION 0.5.2)
+project(Mycelium VERSION 0.6.0)
 
 enable_language(C CXX)
+
+# mycelium's Myc UGen pack: its myc/ directory (a checkout beside this one).
+if(NOT MYC_DIR)
+set(MYC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../mycelium/myc)
+endif()
+if(NOT EXISTS ${MYC_DIR}/src/MycUGens.cpp)
+	message(FATAL_ERROR "MYC_DIR must be mycelium's myc/ directory; got '${MYC_DIR}'")
+endif()
 
 if(NOT SC_DIR)
 set(SC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs/supercollider)
@@ -173,50 +181,61 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_subdirectory(libs/JUCE)             # If you've put JUCE in a subdirectory called JUCE
 
-juce_add_plugin(PluginCollider
+# A cross-build (MSVC under Wine on Linux) cannot run the plug-in to write its
+# VST3 moduleinfo.json; hosts scan the module without it.
+if(CMAKE_CROSSCOMPILING)
+	set(VST3_MANIFEST FALSE)
+	set(PLUGIN_COPY FALSE)
+else()
+	set(VST3_MANIFEST TRUE)
+	set(PLUGIN_COPY FALSE)
+endif()
+
+juce_add_plugin(Mycelium
     # VERSION ...                               # Set this if the plugin version is different to the project version
      ICON_BIG  resources/ui/plugincollider_256x256.png
     # ICON_SMALL ...
-    COMPANY_NAME "Digital Suburban"                 # Specify the name of the plugin's author
-	BUNDLE_ID "com.digitalsuburban.PluginCollider"  # The bundle identifier for the plugin, if it should be a standalone bundle
+    COMPANY_NAME "Mycelium"                         # a fork of PluginCollider by Pascal Gauthier (Digital Suburban)
+	BUNDLE_ID "com.mycelium.vst"  # The bundle identifier for the plugin, if it should be a standalone bundle
     IS_SYNTH FALSE                                  # Is this a synth or an effect?
     NEEDS_MIDI_INPUT TRUE                           # Does the plugin need midi input?
     # NEEDS_MIDI_OUTPUT TRUE/FALSE                  # Does the plugin need midi output?
     # IS_MIDI_EFFECT TRUE/FALSE                     # Is this plugin a MIDI effect?
     # EDITOR_WANTS_KEYBOARD_FOCUS TRUE/FALSE        # Does the editor need keyboard focus?
-    COPY_PLUGIN_AFTER_BUILD TRUE                    # Should the plugin be installed to a default location after building?
-    PLUGIN_MANUFACTURER_CODE DGSB                   # A four-character manufacturer id with at least one upper-case character
-    PLUGIN_CODE PLSC                                # A unique four-character plugin id with exactly one upper-case character
+    COPY_PLUGIN_AFTER_BUILD ${PLUGIN_COPY}          # never into the user's own VST3 folder from a cross-build
+    PLUGIN_MANUFACTURER_CODE Mycl                   # A four-character manufacturer id with at least one upper-case character
+    PLUGIN_CODE Mycv                                # A unique four-character plugin id with exactly one upper-case character
                                                     # GarageBand 10.3 requires the first letter to be upper-case, and the remaining letters to be lower-case
+    VST3_AUTO_MANIFEST ${VST3_MANIFEST}
     FORMATS VST3 Standalone                         # The formats to build. Other valid formats are: AAX Unity VST AU AUv3
-    PRODUCT_NAME "PluginCollider")                  # The name of the final executable, which can differ from the target name
+    PRODUCT_NAME "Mycelium")                  # The name of the final executable, which can differ from the target name
 
-	# juce_generate_juce_header(PluginCollider)
+	# juce_generate_juce_header(Mycelium)
 
 if (APPLE)
-	target_sources(PluginCollider
+	target_sources(Mycelium
 	PRIVATE
     ${SC_DIR}/common/SC_Apple.mm
 	${SC_DIR}/common/SC_Filesystem_macos.cpp)
 endif (APPLE)
 
 if (UNIX)
-	target_sources(PluginCollider
+	target_sources(Mycelium
 	PRIVATE
 	${SC_DIR}/common/SC_Filesystem_unix.cpp)
 endif (UNIX)
 
 if (WIN32)
-	target_sources(PluginCollider
+	target_sources(Mycelium
 	PRIVATE
 	${SC_DIR}/common/SC_Filesystem_win.cpp)
 endif (WIN32)
 
-target_sources(PluginCollider
+target_sources(Mycelium
 PRIVATE
 source/ext/value_tree_debugger.cpp)
 
-target_sources(PluginCollider
+target_sources(Mycelium
     PRIVATE
 	# sc plugins ==========================================
 	${SC_DIR}/server/plugins/BinaryOpUGens.cpp
@@ -244,9 +263,30 @@ target_sources(PluginCollider
 	${SC_DIR}/server/plugins/FFTInterfaceTable.cpp
 	${SC_DIR}/server/plugins/FFT2InterfaceTable.cpp
 	${SC_DIR}/server/plugins/PartitionedConvolution.cpp
-	${SC_DIR}/server/plugins/PV_UGens.cpp)
+	${SC_DIR}/server/plugins/PV_UGens.cpp
+	${SC_DIR}/server/plugins/Convolution.cpp
+	${SC_DIR}/server/plugins/FeatureDetection.cpp
+	${SC_DIR}/server/plugins/PV_ThirdParty.cpp
+	${SC_DIR}/server/plugins/UnpackFFTUGens.cpp
+	# the Myc pack (mycelium's myc/), linked statically: Myc_Load
+	${MYC_DIR}/src/MycUGens.cpp)
 
-target_sources(PluginCollider
+# Three FFT files each define the global `ft`; a static link takes one. The
+# other two keep their own name for it (each is set to the same table), and
+# the PV units in the other files read FFTInterfaceTable.cpp's.
+set_source_files_properties(${SC_DIR}/server/plugins/FFT2InterfaceTable.cpp PROPERTIES COMPILE_DEFINITIONS "ft=ft_fft2")
+set_source_files_properties(${SC_DIR}/server/plugins/UnpackFFTUGens.cpp PROPERTIES COMPILE_DEFINITIONS "ft=ft_unpackfft")
+
+# The same arithmetic as the server's Myc build (myc/CMakeLists.txt): no
+# contraction into fused multiply-adds, no fast-math reassociation.
+if(MSVC)
+	set_source_files_properties(${MYC_DIR}/src/MycUGens.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+else()
+	set_source_files_properties(${MYC_DIR}/src/MycUGens.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
+endif()
+target_include_directories(Mycelium PRIVATE ${MYC_DIR}/include)
+
+target_sources(Mycelium
     PRIVATE
 	${BOOST_LIBS}
 	${SC_DIR}/common/fftlib.c
@@ -297,7 +337,7 @@ target_sources(PluginCollider
 	${boost_system_sources}
 	${boost_filesystem_sources})
 
-target_compile_definitions(PluginCollider
+target_compile_definitions(Mycelium
     PUBLIC
         # JUCE_WEB_BROWSER and JUCE_USE_CURL would be on by default, but you might not need them.
         JUCE_WEB_BROWSER=0  # If you remove this, add `NEEDS_WEB_BROWSER TRUE` to the `juce_add_plugin` call
@@ -306,10 +346,11 @@ target_compile_definitions(PluginCollider
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0)
 
-target_link_libraries(PluginCollider
+target_link_libraries(Mycelium
     PRIVATE
         # AudioPluginData           # If we'd created a binary data target, we'd link to it here
         juce::juce_audio_utils
+        juce::juce_audio_formats
 		juce::juce_osc
     PUBLIC
         juce::juce_recommended_config_flags
@@ -321,3 +362,14 @@ target_link_libraries(PluginCollider
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/installers")
 include(installer)
+
+# mycelium_render: the processor driven offline (tools/render_main.cpp), for
+# the tests that need no host: timing against the render, NaN, the shipped
+# units. Built for the machine that builds, never cross.
+if(NOT CMAKE_CROSSCOMPILING)
+	add_executable(mycelium_render tools/render_main.cpp)
+	target_link_libraries(mycelium_render PRIVATE Mycelium)
+	target_compile_definitions(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,COMPILE_DEFINITIONS>)
+	target_include_directories(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,INCLUDE_DIRECTORIES>)
+	target_compile_options(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,COMPILE_OPTIONS>)
+endif()

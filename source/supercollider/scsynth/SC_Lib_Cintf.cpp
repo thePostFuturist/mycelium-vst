@@ -111,6 +111,14 @@ extern void Demand_Load(InterfaceTable* table);
 extern void DynNoise_Load(InterfaceTable* table);
 extern void FFT_UGens_Load(InterfaceTable* table);
 extern void iPhone_Load(InterfaceTable* table);
+// mycelium: loaders upstream compiles but never calls, and the Myc pack. Every
+// unit in mycelium's synthdefs/_vocabulary.json everywhere tier registers
+// here, statically: the plug-in loads nothing from disk.
+extern void Chaos_Load(InterfaceTable* table);
+extern void PV_ThirdParty_Load(InterfaceTable* table);
+extern void UnpackFFTUGens_Load(InterfaceTable* table);
+extern void DemoUGens_Load(InterfaceTable* table);
+extern void Myc_Load(InterfaceTable* table);
 
 extern void DiskIO_Unload(void);
 extern void UIUGens_Unload(void);
@@ -196,6 +204,16 @@ void initialize_library(const char* uGensPluginPath) {
 #    endif
     FFT_UGens_Load(&gInterfaceTable);
     gExcludedPlugins.insert("FFT_UGens");
+    Chaos_Load(&gInterfaceTable);
+    gExcludedPlugins.insert("ChaosUGens");
+    PV_ThirdParty_Load(&gInterfaceTable);
+    gExcludedPlugins.insert("PV_ThirdParty");
+    UnpackFFTUGens_Load(&gInterfaceTable);
+    gExcludedPlugins.insert("UnpackFFTUGens");
+    DemoUGens_Load(&gInterfaceTable);
+    gExcludedPlugins.insert("DemoUGens");
+    Myc_Load(&gInterfaceTable);
+    gExcludedPlugins.insert("MycUGens");
 
     // If uGensPluginPath is supplied, it is exclusive.
     bool loadUGensExtDirs = true;

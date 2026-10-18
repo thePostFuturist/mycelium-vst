@@ -46,10 +46,11 @@ SC_PluginAudioDriver::SC_PluginAudioDriver(struct World *inWorld)
 SC_PluginAudioDriver::~SC_PluginAudioDriver() {}
 
 void sc_SetDenormalFlags();
-int SC_PluginAudioDriver::callback(juce::AudioBuffer<float> &buffer,
-                                   juce::MidiBuffer &midiMessages) {
+void SC_PluginAudioDriver::runBlock(const float *const *in, int numIn,
+                                   float *const *out, int numOut) {
     sc_SetDenormalFlags();
     World *world = mWorld;
+    int bufFrames = world->mBufLength;
 
     mDLL.Update(pluginOscTimeSeconds());
 
@@ -57,93 +58,53 @@ int SC_PluginAudioDriver::callback(juce::AudioBuffer<float> &buffer,
     mToEngine.Perform();
     mOscPacketsToEngine.Perform();
 
-    const float **inBuffers = (const float **)buffer.getArrayOfReadPointers();
-    float **outBuffers = (float **)buffer.getArrayOfWritePointers();
+    float *inBuses = world->mAudioBus + world->mNumOutputs * bufFrames;
+    float *outBuses = world->mAudioBus;
+    int32 *inTouched = world->mAudioBusTouched + world->mNumOutputs;
+    int32 *outTouched = world->mAudioBusTouched;
+    int32 bufCounter = world->mBufCounter;
 
-    int numSamples = NumSamplesPerCallback();
-    int bufFrames = mWorld->mBufLength;
-    int numBufs = numSamples / bufFrames;
-
-    float *inBuses = mWorld->mAudioBus + mWorld->mNumOutputs * bufFrames;
-    float *outBuses = mWorld->mAudioBus;
-    int32 *inTouched = mWorld->mAudioBusTouched + mWorld->mNumOutputs;
-    int32 *outTouched = mWorld->mAudioBusTouched;
-    int bufFramePos = 0;
-
-    int mMaxOutputLatency = 0; //
-
-    int64 oscTime = mOSCbuftime =
-        (mDLL.PeriodTime() + mMaxOutputLatency) * kSecondsToOSCunits + .5;
-    int64 oscInc = mOSCincrement =
-        (mDLL.Period() / numBufs) * kSecondsToOSCunits + .5;
-    mSmoothSampleRate = mDLL.SampleRate();
-    double oscToSamples = mOSCtoSamples =
-        mSmoothSampleRate * kOSCtoSecs /* 1/pow(2,32) */;
-
-    for (int i = 0; i < numBufs;
-         ++i, mWorld->mBufCounter++, bufFramePos += bufFrames) {
-        int32 bufCounter = mWorld->mBufCounter;
-        int32 *tch;
-
-        // copy+touch inputs
-        tch = inTouched;
-        for (int k = 0; k < world->mNumInputs; ++k) {
-            const float *src = inBuffers[k] + bufFramePos;
-            float *dst = inBuses + k * bufFrames;
-            memcpy(dst, src, bufFrames * sizeof(float));
-            *tch++ = bufCounter;
-        }
-
-        int64 schedTime;
-        int64 nextTime = oscTime + oscInc;
-        // DEBUG
-        /*
-        if (mScheduler.Ready(nextTime)) {
-            double diff = (mScheduler.NextTime() - mOSCbuftime)*kOSCtoSecs;
-            scprintf("rdy %.6f %.6f %.6f %.6f \n",
-        (mScheduler.NextTime()-gStartupOSCTime) * kOSCtoSecs,
-        (mOSCbuftime-gStartupOSCTime)*kOSCtoSecs, diff,
-        (nextTime-gStartupOSCTime)*kOSCtoSecs);
-        }
-        */
-        while ((schedTime = mScheduler.NextTime()) <= nextTime) {
-            float diffTime = (float)(schedTime - oscTime) * oscToSamples + 0.5;
-            float diffTimeFloor = floor(diffTime);
-            world->mSampleOffset = (int)diffTimeFloor;
-            world->mSubsampleOffset = diffTime - diffTimeFloor;
-
-            if (world->mSampleOffset < 0)
-                world->mSampleOffset = 0;
-            else if (world->mSampleOffset >= world->mBufLength)
-                world->mSampleOffset = world->mBufLength - 1;
-
-            SC_ScheduledEvent event = mScheduler.Remove();
-            event.Perform();
-        }
-        world->mSampleOffset = 0;
-        world->mSubsampleOffset = 0.0f;
-
-        World_Run(world);
-
-        // copy touched outputs
-        tch = outTouched;
-        for (int k = 0; k < world->mNumOutputs; ++k) {
-            float *dst = outBuffers[k] + bufFramePos;
-            if (*tch++ == bufCounter) {
-                const float *src = outBuses + k * bufFrames;
-                memcpy(dst, src, bufFrames * sizeof(float));
-            } else {
-                memset(dst, 0, bufFrames * sizeof(float));
-            }
-        }
-
-        // update buffer time
-        oscTime = mOSCbuftime = nextTime;
+    for (int k = 0; k < world->mNumInputs; ++k) {
+        float *dst = inBuses + k * bufFrames;
+        if (k < numIn)
+            memcpy(dst, in[k], bufFrames * sizeof(float));
+        else
+            memset(dst, 0, bufFrames * sizeof(float));
+        inTouched[k] = bufCounter;
     }
 
-    mAudioSync.Signal();
+    // Bundles that came in over OSC, at their sample within the block.
+    int64 oscTime = mOSCbuftime = mDLL.PeriodTime() * kSecondsToOSCunits + .5;
+    int64 nextTime = oscTime + (int64)(mDLL.Period() * kSecondsToOSCunits + .5);
+    mOSCincrement = nextTime - oscTime;
+    mSmoothSampleRate = mDLL.SampleRate();
+    double oscToSamples = mOSCtoSamples = mSmoothSampleRate * kOSCtoSecs;
+    int64 schedTime;
+    while ((schedTime = mScheduler.NextTime()) <= nextTime) {
+        float diffTime = (float)(schedTime - oscTime) * oscToSamples + 0.5;
+        float diffTimeFloor = floor(diffTime);
+        world->mSampleOffset = (int)diffTimeFloor;
+        world->mSubsampleOffset = diffTime - diffTimeFloor;
+        if (world->mSampleOffset < 0)
+            world->mSampleOffset = 0;
+        else if (world->mSampleOffset >= bufFrames)
+            world->mSampleOffset = bufFrames - 1;
+        SC_ScheduledEvent event = mScheduler.Remove();
+        event.Perform();
+    }
+    world->mSampleOffset = 0;
+    world->mSubsampleOffset = 0.0f;
 
-    return 0;
+    World_Run(world);
+
+    for (int k = 0; k < numOut; ++k) {
+        if (k < world->mNumOutputs && outTouched[k] == bufCounter)
+            memcpy(out[k], outBuses + k * bufFrames, bufFrames * sizeof(float));
+        else
+            memset(out[k], 0, bufFrames * sizeof(float));
+    }
+    world->mBufCounter++;
+    mAudioSync.Signal();
 }
 
 // ====================================================================

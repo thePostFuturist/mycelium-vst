@@ -32,6 +32,7 @@
 #include "scsynthsend.h"
 
 #include "CommandFifo.h"
+#include "PluginModel.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_osc/juce_osc.h>
@@ -195,7 +196,11 @@ public:
     /* returns true if the server has booted / rebooted */
     bool setup(float sampleRate, int buffSize, int numInputs, int numOutput, juce::ValueTree srvconf);
     void reboot();
-    void run(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages);
+    /** One control block of SC_BLOCK frames; see SC_PluginAudioDriver::runBlock. */
+    void rt_runBlock(const float *const *in, int numIn, float *const *out, int numOut);
+    /** Where in the next block a node started now begins (Graph_New reads it), as
+     * the render's scheduler sets it for a timestamped bundle. */
+    void rt_setSampleOffset(int offset);
     bool unrollOSCPacket(int inSize, char *inData, OSC_Packet *inPacket);
     //void setNodeValue(int nodeId, juce::String parmName, float value);
 
@@ -229,6 +234,9 @@ public:
     SCErr rt_queryTree(int rootGroup, big_scpacket *packet, bool flagParameters = false);
     void rt_dumpTree();
     void rt_assignControlBus(int nodeId, int nodeParamIdx, int busIdx);
+    /** Put interleaved samples in buffer `bufnum`, as /b_alloc then /b_setn
+     * would; the old data is freed. False when the number or size is bad. */
+    bool rt_loadBuffer(int bufnum, int channels, int frames, double sampleRate, const float *data);
     // ======================
 
     int getVerboseLevel() {

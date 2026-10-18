@@ -18,6 +18,7 @@
 
 
 #include "PluginProcessor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "ui/PluginEditor.h"
 #include "NodeContainer.h"
 #include "UDPPort.h"
@@ -28,28 +29,31 @@ PluginColliderAudioProcessor::PluginColliderAudioProcessor()
     : AudioProcessor(
           BusesProperties()
               .withInput("Input", juce::AudioChannelSet::stereo(), true)
+              .withInput("Sidechain", juce::AudioChannelSet::stereo(), true)
               .withOutput("Output", juce::AudioChannelSet::stereo(), true)
               .withOutput("Out-3-4", juce::AudioChannelSet::stereo(), false)
               .withOutput("Out-5-6", juce::AudioChannelSet::stereo(), false)
               .withOutput("Out-7-8", juce::AudioChannelSet::stereo(), false)), superCollider(logger), synthDefWatcher(*this)
 #endif
 {
+    // Unity by default, and stored in the state (root `gain`), so a set
+    // opens at the level it was saved at.
     addParameter(gain = new juce::AudioParameterFloat("gain", // parameterID
                                                       "Gain", // parameter name
                                                       0.0f,   // minimum value
-                                                      1.0f,   // maximum value
-                                                      0.5f)); // default value
+                                                      2.0f,   // maximum value
+                                                      1.0f)); // default value
     juce::Logger::setCurrentLogger(&logger);
 
-    for(int i=0;i<32;i++) {
+    for(int i=0;i<NUMBER_OF_CONTROL_BUSES;i++) {
         addParameter(controlBus[i] = new ControlBusParameter(i)); // default value
         controlBus[i]->addListener(this);
     }
 
     juce::PropertiesFile::Options options;
-    options.applicationName = "PluginCollider";
+    options.applicationName = "Mycelium";
     options.osxLibrarySubFolder = "Application Support";
-    options.folderName = "PluginCollider";
+    options.folderName = "Mycelium";
     options.filenameSuffix = "settings";
     appProp.setStorageParameters(options);
 
@@ -59,10 +63,9 @@ PluginColliderAudioProcessor::PluginColliderAudioProcessor()
 
     pluginState = juce::ValueTree(IDs::root);
     resetPluginState();
-
-    if ( ! bindUdpPort() ) {
-        logger.scprintf("Unable to bind to UDP port");
-    }
+    // Nothing listens on the network unless asked (the editor's server panel):
+    // a port per instance means a firewall prompt in the host on every load.
+    setLatencySamples(SC_BLOCK);
 }
 
 PluginColliderAudioProcessor::~PluginColliderAudioProcessor() {
@@ -116,7 +119,7 @@ void PluginColliderAudioProcessor::prepareToPlay(double sampleRate,
     // Support/SuperCollider/synthdefs");
 
     command.reset();
-    superCollider.setup(sampleRate, samplesPerBlock, getTotalNumInputChannels(), getTotalNumOutputChannels(), pluginState.getChildWithName(IDs::srvRoot));
+    superCollider.setup(sampleRate, samplesPerBlock, SC_NUM_INPUTS, SC_NUM_OUTPUTS, pluginState.getChildWithName(IDs::srvRoot));
 
     if ( ! superCollider.isRunning() )
         return;
@@ -135,11 +138,22 @@ void PluginColliderAudioProcessor::prepareToPlay(double sampleRate,
             container.reset();
         }
         rt_loadSynthDef(pluginState.getChildWithName(IDs::rootnode));
+        rt_loadBuffers(pluginState.getChildWithName(IDs::buffers));
         container = std::make_unique<NodeContainer>(pluginState.getChildWithName(IDs::rootnode));
+        const juce::ScopedLock lock(superCollider.worldLock);
+        rt_applyControlBuses();
         container->rt_allocate(superCollider);
     } catch (std::exception &e) {
         logger.scprintf("!!! Catching exception on dsp thread: %s\n", e.what());
     }
+    fill = 0;
+    pendingCount = 0;
+    wasPlaying = false;
+    for (auto &ch : inAccum) std::fill(std::begin(ch), std::end(ch), 0.0f);
+    for (auto &ch : outAccum) std::fill(std::begin(ch), std::end(ch), 0.0f);
+    overBudget = 0;
+    watchdogTripped = false;
+    setLatencySamples(SC_BLOCK);
     loadMeasurer.reset(sampleRate, samplesPerBlock);
     lastProcRun = juce::Time::getMillisecondCounterHiRes();
     lastProcThreshold = ((float)sampleRate) / samplesPerBlock;
@@ -162,6 +176,7 @@ void PluginColliderAudioProcessor::reloadNodeContainer() {
         if ( container != nullptr )
             container->rt_free(superCollider);
         std::swap(container, newContainer);
+        rt_applyControlBuses();
         container->rt_allocate(superCollider);
     });
     // since we swap the container, the unique_ptr will automatically free the old one
@@ -179,19 +194,66 @@ bool PluginColliderAudioProcessor::isBusesLayoutSupported(
 }
 #endif
 
+void PluginColliderAudioProcessor::rt_applyControlBuses() {
+    for (int i = 0; i < NUMBER_OF_CONTROL_BUSES; i++)
+        superCollider.rt_setControlBusValue(i, controlBus[i]->getRangedValue(controlBus[i]->get()));
+}
+
+void PluginColliderAudioProcessor::rt_runPendingBlock() {
+    // The block's events in order, note-offs before note-ons at one sample (a
+    // key re-struck where it ended), each at its offset, as the render's
+    // scheduler performs a timestamped bundle before the block runs.
+    std::stable_sort(pending, pending + pendingCount, [](const PendingEvent &a, const PendingEvent &b) {
+        if (a.offset != b.offset)
+            return a.offset < b.offset;
+        return a.isOff() && !b.isOff();
+    });
+    if (container != nullptr && !watchdogTripped) {
+        for (int i = 0; i < pendingCount; i++) {
+            superCollider.rt_setSampleOffset(pending[i].offset);
+            container->rt_processMidiMessage(superCollider,
+                juce::MidiMessage(pending[i].data, pending[i].size));
+            if (i + 1 == pendingCount || pending[i + 1].offset != pending[i].offset)
+                container->rt_endOfInstant(superCollider);
+        }
+        superCollider.rt_setSampleOffset(0);
+    }
+    pendingCount = 0;
+
+    const float *in[MAX_CHANNELS];
+    float *out[MAX_CHANNELS];
+    for (int k = 0; k < MAX_CHANNELS; k++) {
+        in[k] = inAccum[k];
+        out[k] = outAccum[k];
+    }
+    superCollider.rt_runBlock(in, SC_NUM_INPUTS, out, SC_NUM_OUTPUTS);
+}
+
 void PluginColliderAudioProcessor::processBlock(
     juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages) {
     juce::ScopedNoDenormals noDenormals;
-    auto totalNumInputChannels = getTotalNumInputChannels();
-    auto totalNumOutputChannels = getTotalNumOutputChannels();
+    const int numSamples = buffer.getNumSamples();
+    const auto started = juce::Time::getHighResolutionTicks();
+
+    // Which channel of the host's buffer feeds or takes each scsynth bus: the
+    // main input on 8-9 and the sidechain on 10-11, the outputs' pairs on 0-7,
+    // whichever of them the host has enabled (-1: none).
+    int inChannel[SC_NUM_INPUTS], outChannel[SC_NUM_OUTPUTS];
+    for (int k = 0; k < SC_NUM_INPUTS; k++) {
+        auto *bus = getBus(true, k / 2);
+        inChannel[k] = bus != nullptr && bus->isEnabled() && k % 2 < bus->getNumberOfChannels()
+            ? bus->getChannelIndexInProcessBlockBuffer(k % 2) : -1;
+    }
+    for (int k = 0; k < SC_NUM_OUTPUTS; k++) {
+        auto *bus = getBus(false, k / 2);
+        outChannel[k] = bus != nullptr && bus->isEnabled() && k % 2 < bus->getNumberOfChannels()
+            ? bus->getChannelIndexInProcessBlockBuffer(k % 2) : -1;
+    }
 
     lastProcRun = juce::Time::getMillisecondCounterHiRes();
-    juce::AudioProcessLoadMeasurer::ScopedTimer timer(loadMeasurer, buffer.getNumSamples());
+    juce::AudioProcessLoadMeasurer::ScopedTimer timer(loadMeasurer, numSamples);
 
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear(i, 0, buffer.getNumSamples());
-
-    midiKeyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
+    midiKeyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
 
     const juce::ScopedLock lock(superCollider.worldLock);
 
@@ -205,17 +267,91 @@ void PluginColliderAudioProcessor::processBlock(
             superCollider.rt_setControlBusValue(HOST_TEMPO_BUS_BASE + 2, pos->getIsPlaying() ? 1.0f : 0.0f);
             if (auto timeSig = pos->getTimeSignature())
                 superCollider.rt_setControlBusValue(HOST_TEMPO_BUS_BASE + 3, static_cast<float>(timeSig->numerator));
+            // When the transport starts, put the block grid where the
+            // render's is: a block starts on every 64th sample of the song.
+            bool playing = pos->getIsPlaying();
+            if (playing && !wasPlaying) {
+                if (auto t = pos->getTimeInSamples())
+                    fill = (int) (((*t % SC_BLOCK) + SC_BLOCK) % SC_BLOCK);
+            }
+            wasPlaying = playing;
         }
     }
 
     try {
         command.call(*this);
-        container->rt_processMidiMessages(superCollider, midiMessages);
-        superCollider.run(buffer, midiMessages);
+
+        auto event = midiMessages.cbegin();
+        const auto events = midiMessages.cend();
+        int pos = 0;
+        while (pos < numSamples) {
+            const int seg = juce::jmin(numSamples - pos, SC_BLOCK - fill);
+            // Every input is read before any output is written: the host's
+            // buffer is the same memory for both.
+            for (int k = 0; k < SC_NUM_INPUTS; k++) {
+                if (inChannel[k] >= 0 && inChannel[k] < buffer.getNumChannels())
+                    memcpy(inAccum[k] + fill, buffer.getReadPointer(inChannel[k]) + pos, seg * sizeof(float));
+                else
+                    memset(inAccum[k] + fill, 0, seg * sizeof(float));
+            }
+            for (; event != events && (*event).samplePosition < pos + seg; ++event) {
+                const auto meta = *event;
+                if (pendingCount < MAX_PENDING && meta.numBytes <= 3) {
+                    PendingEvent &e = pending[pendingCount++];
+                    memcpy(e.data, meta.data, meta.numBytes);
+                    e.size = meta.numBytes;
+                    e.offset = fill + juce::jmax(0, meta.samplePosition - pos);
+                }
+            }
+            for (int k = 0; k < buffer.getNumChannels(); k++)
+                buffer.clear(k, pos, seg);
+            for (int k = 0; k < SC_NUM_OUTPUTS; k++) {
+                if (outChannel[k] >= 0 && outChannel[k] < buffer.getNumChannels())
+                    memcpy(buffer.getWritePointer(outChannel[k]) + pos, outAccum[k] + fill, seg * sizeof(float));
+            }
+            fill += seg;
+            pos += seg;
+            if (fill == SC_BLOCK) {
+                rt_runPendingBlock();
+                fill = 0;
+            }
+        }
     } catch (std::exception &e) {
         logger.scprintf("!!! Catching exception on dsp thread: %s\n", e.what());
     }
     buffer.applyGain(*gain);
+    rt_guardOutput(buffer);
+
+    // The CPU watchdog: a model-written graph that cannot keep up for a
+    // second or so is muted, not left to stall the host's audio thread.
+    const double elapsed = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - started);
+    const double budget = numSamples / juce::jmax(1.0, getSampleRate());
+    overBudget = elapsed > WATCHDOG_RATIO * budget ? overBudget + 1 : 0;
+    if (!watchdogTripped && overBudget >= WATCHDOG_BLOCKS && container != nullptr) {
+        watchdogTripped = true;
+        container->rt_panic(superCollider);
+        container->rt_free(superCollider);
+        logger.scprintf("!!! Muted: the graph used %.1fx real time for %d buffers\n", elapsed / budget, overBudget);
+    }
+}
+
+void PluginColliderAudioProcessor::rt_guardOutput(juce::AudioBuffer<float> &buffer) {
+    // A NaN or an infinity becomes silence, and nothing leaves louder than
+    // OUTPUT_CEILING (+12 dBFS): the last stop before someone's speakers.
+    for (int k = 0; k < buffer.getNumChannels(); k++) {
+        float *x = buffer.getWritePointer(k);
+        for (int i = 0; i < buffer.getNumSamples(); i++) {
+            float v = x[i];
+            if (!std::isfinite(v)) {
+                x[i] = 0.0f;
+                nonFinite++;
+            } else if (v > OUTPUT_CEILING) {
+                x[i] = OUTPUT_CEILING;
+            } else if (v < -OUTPUT_CEILING) {
+                x[i] = -OUTPUT_CEILING;
+            }
+        }
+    }
 }
 
 void PluginColliderAudioProcessor::processBlockBypassed(juce::AudioBuffer<float> &audio_buffer,
@@ -233,6 +369,8 @@ juce::AudioProcessorEditor *PluginColliderAudioProcessor::createEditor() {
 }
 
 void PluginColliderAudioProcessor::parameterValueChanged(int parameterIndex, float newValue) {
+    if (parameterIndex < 1 || parameterIndex > NUMBER_OF_CONTROL_BUSES)
+        return;
     execOnAudioThread([this, parameterIndex, newValue](PluginColliderAudioProcessor &proc) {
         float targetValue = controlBus[parameterIndex-1]->getRangedValue(newValue);
         superCollider.rt_setControlBusValue(parameterIndex-1, targetValue);
@@ -398,6 +536,58 @@ void PluginColliderAudioProcessor::rt_loadSynthDef(juce::ValueTree vt) {
             juce::String ref = vt.getProperty(IDs::synthName).toString();
             scprintf("Warning: unable to get synthdef '%s' binary data, was the plugin state changed externally (like the internal plugin state viewer) ?\n", ref.toRawUTF8());
         }
+    }
+}
+
+juce::File PluginColliderAudioProcessor::bankFolder() {
+    auto env = juce::SystemStats::getEnvironmentVariable("MYCELIUM_BANK", "");
+    if (env.isNotEmpty())
+        return juce::File(env);
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Mycelium").getChildFile("bank");
+}
+
+void PluginColliderAudioProcessor::rt_loadBuffers(juce::ValueTree buffers) {
+    if (!buffers.isValid())
+        return;
+    for (auto b : buffers) {
+        int bufnum = b.getProperty(IDs::bufNum, -1);
+        double rate = b.getProperty(IDs::bufRate, 0.0);
+        if (auto *bin = b.getProperty(IDs::bufData).getBinaryData()) {
+            int channels = b.getProperty(IDs::bufChannels, 1);
+            int frames = (int) (bin->getSize() / sizeof(float) / juce::jmax(1, channels));
+            if (!superCollider.rt_loadBuffer(bufnum, channels, frames, rate, (const float *) bin->getData()))
+                scprintf("Buffer %d: could not load %d frames\n", bufnum, frames);
+            continue;
+        }
+        juce::String sha = b.getProperty(IDs::bufSha).toString();
+        if (sha.isEmpty())
+            continue;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader;
+        for (auto ext : { ".flac", ".wav" }) {
+            auto f = bankFolder().getChildFile(sha + ext);
+            if (f.existsAsFile()) {
+                reader.reset(formats.createReaderFor(f));
+                if (reader != nullptr)
+                    break;
+            }
+        }
+        if (reader == nullptr) {
+            scprintf("Buffer %d: bank sample %s is not in %s\n", bufnum, sha.toRawUTF8(),
+                     bankFolder().getFullPathName().toRawUTF8());
+            continue;
+        }
+        int channels = (int) reader->numChannels, frames = (int) reader->lengthInSamples;
+        juce::AudioBuffer<float> audio(channels, frames);
+        reader->read(&audio, 0, frames, 0, true, true);
+        std::vector<float> interleaved((size_t) channels * frames);
+        for (int i = 0; i < frames; i++)
+            for (int c = 0; c < channels; c++)
+                interleaved[(size_t) i * channels + c] = audio.getSample(c, i);
+        if (!superCollider.rt_loadBuffer(bufnum, channels, frames, reader->sampleRate, interleaved.data()))
+            scprintf("Buffer %d: could not load %d frames\n", bufnum, frames);
     }
 }
 
