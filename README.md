@@ -46,9 +46,16 @@ The Myc pack's source is read from `../mycelium/myc` (or `-DMYC_DIR=`).
 - Linux: `cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release && cmake --build
   build-linux --target Mycelium_VST3 mycelium_render`.
 - Windows, from Linux: MSVC under Wine (https://github.com/mstorsjo/msvc-wine),
-  `tools/build-win.sh`.
-- macOS (Apple Silicon): `tools/build-mac.sh`, signed and notarized when given
-  an identity and a notarytool profile.
+  `tools/build-win.sh`, with MSVC's runtime linked statically (no
+  redistributable needed), then the installer, an unsigned Inno Setup exe
+  (`assets/installers/windows/mycelium.iss`) that installs the VST3 alone into
+  `Common Files\VST3`, when Inno Setup is installed in the same Wine prefix.
+- macOS (Apple Silicon): `tools/build-mac.sh`: the `.vst3` signed inside out
+  with the hardened runtime, notarized and stapled, in a dmg that is signed,
+  notarized and stapled too, when given an identity (`SIGN`), a keychain
+  (`KEYCHAIN`) and a notarytool profile (`NOTARY`).
+- pluginval (https://github.com/Tracktion/pluginval) at strictness 10 passes on
+  Linux and macOS: `pluginval --strictness-level 10 --validate <Mycelium.vst3>`.
 
 `mycelium_render <job.json>` drives the processor offline (see
 `tools/render_main.cpp`): mycelium's tests use it to hold the plug-in's timing

@@ -72,7 +72,7 @@ PluginColliderAudioProcessor::PluginColliderAudioProcessor()
 
 PluginColliderAudioProcessor::~PluginColliderAudioProcessor() {
     synthDefWatcher.stop();
-    logger.scprintf("PluginCollider bye\n");
+    logger.scprintf("Mycelium bye\n");
     superCollider.quit();
     juce::Logger::setCurrentLogger(nullptr);
 }

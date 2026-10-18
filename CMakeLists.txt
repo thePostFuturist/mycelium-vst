@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.5)
+# MSVC's runtime chosen by CMAKE_MSVC_RUNTIME_LIBRARY, not by flags baked into
+# CMAKE_CXX_FLAGS_<CONFIG>: before project(), or the old default (/MD) sticks.
+if(POLICY CMP0091)
+	cmake_policy(SET CMP0091 NEW)
+endif()
 
 # The top-level CMakeLists.txt file for a project must contain a literal, direct call to the
 # `project()` command. `project()` sets up some helpful variables that describe source/binary
@@ -73,10 +78,22 @@ else()
 	set(BUILD_TESTING OFF CACHE INTERNAL "dont build testing")
 	set(BUILD_EXAMPLES OFF CACHE INTERNAL "dont build examples")
 	set(ENABLE_CPACK OFF CACHE INTERNAL "disable cpack")
-	set(ENABLE_STATIC_RUNTIME OFF CACHE INTERNAL "disable static runtime")
+	# The Windows build links MSVC's runtime statically (below), so a plug-in
+	# needs no Visual C++ redistributable on the machine it is copied to.
+	if(MSVC)
+		set(ENABLE_STATIC_RUNTIME ON CACHE INTERNAL "static runtime")
+	else()
+		set(ENABLE_STATIC_RUNTIME OFF CACHE INTERNAL "disable static runtime")
+	endif()
 	set(ENABLE_PACKAGE_CONFIG OFF CACHE INTERNAL "disable package config")
 
 	FetchContent_MakeAvailable(sndfile)
+	# After sndfile, which refuses this beside its own ENABLE_STATIC_RUNTIME;
+	# and its target too, since under CMP0091 its own flag rewrite finds no /MD.
+	if(MSVC)
+		set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+		set_property(TARGET sndfile PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+	endif()
 
 	set(SNDFILE_LIBRARIES sndfile)
 	set(SNDFILE_INCLUDE_DIR ${sndfile_SOURCE_DIR}/include)
