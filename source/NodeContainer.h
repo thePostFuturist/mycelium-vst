@@ -90,7 +90,11 @@ public:
 
 class MidiNode : public SynthNode {
     int lowNote = 0, highNote = 127, freqIdx = -1, velocityIdx = -1, gateIdx = -1;
+    int prevFreqIdx = -1, bpmIdx = -1;
     bool mono = false, legato = false, pitched = true;
+    // The last sounding note's frequency: mycelium's `prevFreq`, what a glide
+    // slides from (0 on the first note, and at a legato phrase's start).
+    float lastFreq = 0.0f;
     int activeSynths[128] = { 0 };
     // legato (mycelium's `legato` voice): a run of tied notes is one node.
     int legatoNode = 0, held = 0;
@@ -137,6 +141,17 @@ public:
                 gateIdx = i;
                 continue;
             }
+            // The render hands these to a def that declares them, per note
+            // (lib/composition.scd notesToPattern); here prevFreq is set per
+            // note and bpm reads the host's tempo bus.
+            if ( pName == "prevFreq" ) {
+                prevFreqIdx = i;
+                continue;
+            }
+            if ( pName == "bpm" ) {
+                bpmIdx = i;
+                continue;
+            }
 
             int cbIdx = param.getProperty(IDs::pControlBus);
             if ( cbIdx != -1 ) {
@@ -170,6 +185,7 @@ public:
                 held++;
             activeSynths[note] = legatoNode;
             setNoteValues(superCollider, legatoNode, note, velocity);
+            lastFreq = juce::MidiMessage::getMidiNoteInHertz(note);
             return;
         }
         if ( legato && releasePending ) {
@@ -195,6 +211,11 @@ public:
             superCollider.rt_setNodeValue(node, p.first, p.second);
         }
         setNoteValues(superCollider, node, note, velocity);
+        if ( prevFreqIdx != -1 )
+            superCollider.rt_setNodeValue(node, prevFreqIdx, legato ? 0.0f : lastFreq);
+        if ( bpmIdx != -1 )
+            superCollider.rt_assignControlBus(node, bpmIdx, HOST_TEMPO_BUS_BASE);
+        lastFreq = juce::MidiMessage::getMidiNoteInHertz(note);
         if ( legato ) {
             legatoNode = node;
             held = 1;

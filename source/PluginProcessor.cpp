@@ -554,21 +554,26 @@ void PluginColliderAudioProcessor::rt_loadBuffers(juce::ValueTree buffers) {
         int bufnum = b.getProperty(IDs::bufNum, -1);
         double rate = b.getProperty(IDs::bufRate, 0.0);
         if (auto *bin = b.getProperty(IDs::bufData).getBinaryData()) {
-            int channels = b.getProperty(IDs::bufChannels, 1);
-            int frames = (int) (bin->getSize() / sizeof(float) / juce::jmax(1, channels));
+            int channels = juce::jlimit(1, 8, (int) b.getProperty(IDs::bufChannels, 1));
+            juce::int64 frames64 = (juce::int64) (bin->getSize() / sizeof(float)) / channels;
+            int frames = (int) juce::jmin(frames64, (juce::int64) 1 << 26);
             if (!superCollider.rt_loadBuffer(bufnum, channels, frames, rate, (const float *) bin->getData()))
                 scprintf("Buffer %d: could not load %d frames\n", bufnum, frames);
             continue;
         }
+        // A sha256 in lower-case hex and nothing else: the name becomes a path.
         juce::String sha = b.getProperty(IDs::bufSha).toString();
-        if (sha.isEmpty())
+        if (sha.length() != 64 || !sha.containsOnly("0123456789abcdef")) {
+            if (sha.isNotEmpty())
+                scprintf("Buffer %d: '%s' is not a sha256\n", bufnum, sha.substring(0, 80).toRawUTF8());
             continue;
+        }
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> reader;
         for (auto ext : { ".flac", ".wav" }) {
             auto f = bankFolder().getChildFile(sha + ext);
-            if (f.existsAsFile()) {
+            if (f.existsAsFile() && !f.isSymbolicLink() && f.isAChildOf(bankFolder())) {
                 reader.reset(formats.createReaderFor(f));
                 if (reader != nullptr)
                     break;
@@ -577,6 +582,11 @@ void PluginColliderAudioProcessor::rt_loadBuffers(juce::ValueTree buffers) {
         if (reader == nullptr) {
             scprintf("Buffer %d: bank sample %s is not in %s\n", bufnum, sha.toRawUTF8(),
                      bankFolder().getFullPathName().toRawUTF8());
+            continue;
+        }
+        if (reader->numChannels < 1 || reader->numChannels > 8 || reader->lengthInSamples < 1
+                || (juce::int64) reader->numChannels * reader->lengthInSamples > ((juce::int64) 1 << 26)) {
+            scprintf("Buffer %d: bank sample %s is too large\n", bufnum, sha.toRawUTF8());
             continue;
         }
         int channels = (int) reader->numChannels, frames = (int) reader->lengthInSamples;

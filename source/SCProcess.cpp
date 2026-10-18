@@ -38,6 +38,9 @@
 // runs 1024 wire buffers. Real-time memory is capped per instance (P §4.1).
 const int kDefaultNumWireBufs = 1024;
 const int kDefaultRtMemorySize = 32768;
+// The largest sample buffer a state may carry: 64 Mi samples (256 MB of floats).
+const int kMaxBufferChannels = 8;
+const juce::int64 kMaxBufferSamples = (juce::int64) 1 << 26;
 
 // Needed to load UIUGenJUCE in static plugins
 extern void UIUGens_Load(InterfaceTable* table);
@@ -349,7 +352,11 @@ void SCProcess::rt_assignControlBus(int nodeId, int nodeParamIdx, int busIdx) {
 }
 
 bool SCProcess::rt_loadBuffer(int bufnum, int channels, int frames, double rate, const float *data) {
-    if (world == nullptr || bufnum < 0 || bufnum >= (int) world->mNumSndBufs || channels < 1 || frames < 1)
+    // A set is a file people pass around: its numbers are checked, in 64 bits,
+    // before anything is allocated from them.
+    if (world == nullptr || bufnum < 0 || bufnum >= (int) world->mNumSndBufs || channels < 1
+            || channels > kMaxBufferChannels || frames < 1
+            || (juce::int64) channels * frames > kMaxBufferSamples)
         return false;
     SndBuf *nrt = World_GetNRTBuf(world, bufnum);
     float *old = nrt->data;

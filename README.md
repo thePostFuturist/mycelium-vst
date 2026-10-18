@@ -1,3 +1,61 @@
+Mycelium (a fork of PluginCollider)
+===================================
+
+This is mycelium's VST3: **PluginCollider** (Pascal Gauthier,
+https://github.com/asb2m10/plugincollider, GPL-3), forked so that a track
+exported from mycelium as an Ableton Live set plays in Live the way mycelium's
+own render plays it. Mycelium's exporter (`treeui/alsexport.py` in mycelium)
+writes this plug-in's state into every MIDI track, Return track and the Main
+track of the set; the brief is mycelium's `todo/p-the-plugin-and-als.md`.
+
+It installs and runs beside PluginCollider: it has its own name and VST3 class
+id (manufacturer `Mycl`, plug-in `Mycv`), and it still reads a PluginCollider
+0.5 state ("B").
+
+## What it changes
+
+- **SuperCollider 3.14.1**, the revision mycelium's server and desktop app run.
+- **Every unit mycelium can name is linked in**: SuperCollider's core plus the
+  Myc pack (mycelium's `myc/`), 380 of 380 in mycelium's
+  `synthdefs/_vocabulary.json` everywhere tier. Nothing is loaded from disk and
+  no SuperCollider install is needed. `mycelium_render --units` lists them.
+- **The render's timing.** scsynth runs 64-sample blocks behind a FIFO, so any
+  host buffer works (a power of two or not) and the plug-in reports 64 samples
+  of latency. The block grid is put on every 64th sample of the song when the
+  transport starts, and each MIDI event is performed at its offset within its
+  block, before the block runs: the scheduling an NRT render gives a
+  timestamped bundle, onset for onset.
+- **State "M1"**: PluginCollider's tree plus a stored gain (unity), 62 control
+  buses whose values are stored and applied when the nodes start, legato and
+  unpitched note nodes, and sample buffers (embedded float frames, or a bank
+  file named by its sha256 in `<user data>/Mycelium/bank/`, or
+  `$MYCELIUM_BANK`).
+- **Notes as mycelium plays them**: a note never cuts the last one's tail, a
+  legato note node plays a run of tied notes as one synth, `prevFreq` is the
+  last note's frequency and `bpm` reads the host's tempo.
+- **Fixed scsynth buses**: outputs 0-7, the host's input 8-9, the sidechain
+  10-11, whichever channels the host enables.
+- **Safety**: a NaN or infinity becomes silence, nothing leaves louder than
+  +12 dBFS, a CPU watchdog mutes a graph that cannot keep up, real-time memory
+  is capped, and no UDP port is opened unless the editor asks.
+
+## Building
+
+The Myc pack's source is read from `../mycelium/myc` (or `-DMYC_DIR=`).
+
+- Linux: `cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release && cmake --build
+  build-linux --target Mycelium_VST3 mycelium_render`.
+- Windows, from Linux: MSVC under Wine (https://github.com/mstorsjo/msvc-wine),
+  `tools/build-win.sh`.
+- macOS (Apple Silicon): `tools/build-mac.sh`, signed and notarized when given
+  an identity and a notarytool profile.
+
+`mycelium_render <job.json>` drives the processor offline (see
+`tools/render_main.cpp`): mycelium's tests use it to hold the plug-in's timing
+to an NRT render.
+
+Upstream's README follows.
+
 PluginCollider
 ==============
 

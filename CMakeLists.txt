@@ -373,3 +373,14 @@ if(NOT CMAKE_CROSSCOMPILING)
 	target_include_directories(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,INCLUDE_DIRECTORIES>)
 	target_compile_options(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,COMPILE_OPTIONS>)
 endif()
+
+# A DAW loads many plug-ins into one process: on macOS only the VST3 entry
+# points leave the bundle, so nothing linked in (scsynth, libsndfile's C
+# symbols) can collide with another plug-in's copy (P §9.7). Linux and
+# Windows export only those already.
+if(APPLE)
+	target_link_options(Mycelium_VST3 PRIVATE
+		"LINKER:-exported_symbol,_GetPluginFactory"
+		"LINKER:-exported_symbol,_bundleEntry"
+		"LINKER:-exported_symbol,_bundleExit")
+endif()
