@@ -66,6 +66,8 @@ PluginColliderAudioProcessor::PluginColliderAudioProcessor()
     // Nothing listens on the network unless asked (the editor's server panel):
     // a port per instance means a firewall prompt in the host on every load.
     setLatencySamples(SC_BLOCK);
+    trace = juce::SystemStats::getEnvironmentVariable("MYCELIUM_VST_TRACE", "").isNotEmpty();
+    gNoteTrace = trace;
 }
 
 PluginColliderAudioProcessor::~PluginColliderAudioProcessor() {
@@ -194,9 +196,19 @@ bool PluginColliderAudioProcessor::isBusesLayoutSupported(
 }
 #endif
 
-void PluginColliderAudioProcessor::rt_applyControlBuses() {
-    for (int i = 0; i < NUMBER_OF_CONTROL_BUSES; i++)
-        superCollider.rt_setControlBusValue(i, controlBus[i]->getRangedValue(controlBus[i]->get()));
+void PluginColliderAudioProcessor::rt_applyControlBuses(bool changedOnly) {
+    // get() is already in the bus's own range (AudioParameterFloat converts
+    // the host's 0..1 through getNormalisableRange(), which is the bus's).
+    // Passing it through the range again clamped it to the top: a bus resting
+    // at 0 of 168..1010 read 1010, and Live sends no change for a value that
+    // does not change, so nothing put it right.
+    for (int i = 0; i < NUMBER_OF_CONTROL_BUSES; i++) {
+        const float v = controlBus[i]->get();
+        if (changedOnly && v == appliedBus[i])
+            continue;
+        appliedBus[i] = v;
+        superCollider.rt_setControlBusValue(i, v);
+    }
 }
 
 void PluginColliderAudioProcessor::rt_runPendingBlock() {
@@ -210,6 +222,9 @@ void PluginColliderAudioProcessor::rt_runPendingBlock() {
     });
     if (container != nullptr && !watchdogTripped) {
         for (int i = 0; i < pendingCount; i++) {
+            if (trace)
+                logger.scprintf("[%p] midi %02x %d %d at %d\n", (void *) this, pending[i].data[0],
+                                pending[i].data[1], pending[i].data[2], pending[i].offset);
             superCollider.rt_setSampleOffset(pending[i].offset);
             container->rt_processMidiMessage(superCollider,
                 juce::MidiMessage(pending[i].data, pending[i].size));
@@ -280,6 +295,11 @@ void PluginColliderAudioProcessor::processBlock(
 
     try {
         command.call(*this);
+        // Every bus whose parameter moved since the last block, however it
+        // moved: the host's automation, a knob, or a change that arrived
+        // while the host was not processing.
+        if (container != nullptr)
+            rt_applyControlBuses(true);
 
         auto event = midiMessages.cbegin();
         const auto events = midiMessages.cend();
@@ -321,6 +341,17 @@ void PluginColliderAudioProcessor::processBlock(
     }
     buffer.applyGain(*gain);
     rt_guardOutput(buffer);
+    if (trace) {
+        tracePeak = juce::jmax(tracePeak, buffer.getMagnitude(0, numSamples));
+        traceSamples += numSamples;
+        if (traceSamples >= getSampleRate()) {
+            logger.scprintf("[%p] peak %.6f, %d nodes, gain %.3f, %s\n", (void *) this, tracePeak,
+                            superCollider.world != nullptr ? (int) superCollider.world->mNumGraphs : -1,
+                            gain->get(), container == nullptr ? "no container" : "running");
+            tracePeak = 0.0f;
+            traceSamples = 0;
+        }
+    }
 
     // The CPU watchdog: a model-written graph that cannot keep up for a
     // second or so is muted, not left to stall the host's audio thread.
@@ -369,12 +400,10 @@ juce::AudioProcessorEditor *PluginColliderAudioProcessor::createEditor() {
 }
 
 void PluginColliderAudioProcessor::parameterValueChanged(int parameterIndex, float newValue) {
-    if (parameterIndex < 1 || parameterIndex > NUMBER_OF_CONTROL_BUSES)
-        return;
-    execOnAudioThread([this, parameterIndex, newValue](PluginColliderAudioProcessor &proc) {
-        float targetValue = controlBus[parameterIndex-1]->getRangedValue(newValue);
-        superCollider.rt_setControlBusValue(parameterIndex-1, targetValue);
-    });
+    // The bus itself is written on the audio thread, at the top of the next
+    // block (processBlock), from the parameter's value.
+    if (trace)
+        logger.scprintf("[%p] param %d = %g\n", (void *) this, parameterIndex, (double) newValue);
 }
 
 

@@ -43,6 +43,11 @@ public:
     }
 };
 
+//! The most controls a node is started with (an /s_new's arguments).
+const int MAX_CONTROLS = 400;
+//! MYCELIUM_VST_TRACE: what each note starts with, to the log.
+inline bool gNoteTrace = false;
+
 class SynthNode : public BaseNode {
 protected:
     std::unordered_map<int, float> precompiledMapValue;
@@ -78,19 +83,23 @@ public:
     }
 
     void rt_start(SCProcess &superCollider) {
-        superCollider.rt_newSynth((int *) synthName, nodeid, parentid);
-        for(const auto &p: controlBusMap) {
-            superCollider.rt_assignControlBus(nodeid, p.first, p.second);
-        }
-        for(const auto &p: precompiledMapValue) {
-            superCollider.rt_setNodeValue(nodeid, p.first, p.second);
-        }
+        ControlSetting set[MAX_CONTROLS];
+        int n = 0;
+        for(const auto &p: controlBusMap)
+            if ( n < MAX_CONTROLS ) set[n++] = { p.first, 0.0f, p.second };
+        for(const auto &p: precompiledMapValue)
+            if ( n < MAX_CONTROLS ) set[n++] = { p.first, p.second, -1 };
+        superCollider.rt_newSynth((int *) synthName, nodeid, parentid, set, n);
     }
 };
 
 class MidiNode : public SynthNode {
     int lowNote = 0, highNote = 127, freqIdx = -1, velocityIdx = -1, gateIdx = -1;
     int prevFreqIdx = -1, bpmIdx = -1;
+    // Controls a note reads from its bus ONCE, when it starts (and when a tie
+    // lands on a legato node): a per-note value, as the render's /s_new gives
+    // it, which a later note's value does not change. Index -> bus.
+    std::unordered_map<int, int> latchMap;
     bool mono = false, legato = false, pitched = true;
     // The last sounding note's frequency: mycelium's `prevFreq`, what a glide
     // slides from (0 on the first note, and at a legato phrase's start).
@@ -99,6 +108,11 @@ class MidiNode : public SynthNode {
     // legato (mycelium's `legato` voice): a run of tied notes is one node.
     int legatoNode = 0, held = 0;
     bool releasePending = false;
+
+    void latch(SCProcess &superCollider, int node) {
+        for(const auto &p: latchMap)
+            superCollider.rt_setNodeValue(node, p.first, superCollider.rt_getControlBusValue(p.second));
+    }
 
     void setNoteValues(SCProcess &superCollider, int node, int note, float velocity) {
         if ( freqIdx != -1 && pitched ) {
@@ -155,7 +169,10 @@ public:
 
             int cbIdx = param.getProperty(IDs::pControlBus);
             if ( cbIdx != -1 ) {
-                controlBusMap.emplace(i, cbIdx);
+                if ( static_cast<bool>(param.getProperty(IDs::pLatch, false)) )
+                    latchMap.emplace(i, cbIdx);
+                else
+                    controlBusMap.emplace(i, cbIdx);
                 continue;
             }
 
@@ -185,6 +202,7 @@ public:
                 held++;
             activeSynths[note] = legatoNode;
             setNoteValues(superCollider, legatoNode, note, velocity);
+            latch(superCollider, legatoNode);
             lastFreq = juce::MidiMessage::getMidiNoteInHertz(note);
             return;
         }
@@ -199,22 +217,38 @@ public:
         if ( lastNode != 0 )
             release(superCollider, lastNode);
 
-        int node = superCollider.rt_newSynth((int *) synthName, -1, nodeid);
+        // Every control the note starts with goes in at the start, as the
+        // render's /s_new carries them.
+        ControlSetting set[MAX_CONTROLS];
+        int n = 0;
+        auto put = [&](int index, float value, int bus) {
+            if ( index >= 0 && n < MAX_CONTROLS ) set[n++] = { index, value, bus };
+        };
+        for(const auto &p: controlBusMap)
+            put(p.first, 0.0f, p.second);
+        for(const auto &p: precompiledMapValue)
+            put(p.first, p.second, -1);
+        for(const auto &p: latchMap)
+            put(p.first, superCollider.rt_getControlBusValue(p.second), -1);
+        if ( pitched )
+            put(freqIdx, juce::MidiMessage::getMidiNoteInHertz(note), -1);
+        put(velocityIdx, velocity, -1);
+        put(prevFreqIdx, legato ? 0.0f : lastFreq, -1);
+        put(bpmIdx, 0.0f, HOST_TEMPO_BUS_BASE);
+        int node = superCollider.rt_newSynth((int *) synthName, -1, nodeid, set, n);
+        if ( gNoteTrace ) {
+            char line[1024];
+            int at = snprintf(line, sizeof(line), "note %d -> node %d:", note, node);
+            for (int k = 0; k < n && at < (int) sizeof(line) - 32; k++)
+                at += set[k].bus >= 0
+                    ? snprintf(line + at, sizeof(line) - at, " %d=c%d", set[k].index, set[k].bus)
+                    : snprintf(line + at, sizeof(line) - at, " %d=%g", set[k].index, (double) set[k].value);
+            scprintf("%s\n", line);
+        }
         if ( node == 0 )
             return;
 
         activeSynths[note] = node;
-        for(const auto &p: controlBusMap) {
-            superCollider.rt_assignControlBus(node, p.first, p.second);
-        }
-        for(const auto &p: precompiledMapValue) {
-            superCollider.rt_setNodeValue(node, p.first, p.second);
-        }
-        setNoteValues(superCollider, node, note, velocity);
-        if ( prevFreqIdx != -1 )
-            superCollider.rt_setNodeValue(node, prevFreqIdx, legato ? 0.0f : lastFreq);
-        if ( bpmIdx != -1 )
-            superCollider.rt_assignControlBus(node, bpmIdx, HOST_TEMPO_BUS_BASE);
         lastFreq = juce::MidiMessage::getMidiNoteInHertz(note);
         if ( legato ) {
             legatoNode = node;

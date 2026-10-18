@@ -86,6 +86,7 @@ namespace IDs {
             DECLARE_ID(pDefaultValue)
             DECLARE_ID(pControlBus)
             DECLARE_ID(pRange)
+            DECLARE_ID(pLatch)
 
     DECLARE_ID(scratchpad)
         DECLARE_ID(spCode)

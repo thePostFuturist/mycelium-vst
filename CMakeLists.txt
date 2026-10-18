@@ -365,8 +365,9 @@ include(installer)
 
 # mycelium_render: the processor driven offline (tools/render_main.cpp), for
 # the tests that need no host: timing against the render, NaN, the shipped
-# units. Built for the machine that builds, never cross.
-if(NOT CMAKE_CROSSCOMPILING)
+# units. A cross-build makes it too: the Windows one runs under Wine, which is
+# how the Windows plug-in's own arithmetic is checked without a host.
+if(TRUE)
 	add_executable(mycelium_render tools/render_main.cpp)
 	target_link_libraries(mycelium_render PRIVATE Mycelium)
 	target_compile_definitions(mycelium_render PRIVATE $<TARGET_PROPERTY:Mycelium,COMPILE_DEFINITIONS>)

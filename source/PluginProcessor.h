@@ -192,6 +192,11 @@ class PluginColliderAudioProcessor : public juce::AudioProcessor,
     int fill = 0;
     bool wasPlaying = false;
     int overBudget = 0;
+    // MYCELIUM_VST_TRACE: every MIDI event and, once a second, the output's
+    // peak, to the log (SuperLogger::toFile).
+    bool trace = false;
+    float tracePeak = 0.0f;
+    int traceSamples = 0;
 
     struct PendingEvent {
         juce::uint8 data[3];
@@ -205,7 +210,8 @@ class PluginColliderAudioProcessor : public juce::AudioProcessor,
     int pendingCount = 0;
 
     void rt_runPendingBlock();
-    void rt_applyControlBuses();
+    void rt_applyControlBuses(bool changedOnly = false);
+    float appliedBus[NUMBER_OF_CONTROL_BUSES] = {};
     void rt_guardOutput(juce::AudioBuffer<float> &buffer);
 
     CommandFifo<PluginColliderAudioProcessor> command;

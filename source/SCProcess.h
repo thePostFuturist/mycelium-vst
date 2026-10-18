@@ -131,7 +131,21 @@ public:
         char buf[4096];
         int p = vsnprintf(buf, sizeof(buf), fmt, ap);
         printf("%s", buf);
+        toFile(buf);
         log(juce::String(buf));
+    }
+
+    /** Every message also to the file `$MYCELIUM_VST_LOG` names, when it is
+     * set: what a plug-in inside a host says, where nothing shows its stdout. */
+    static void toFile(const char *text) {
+        static FILE *file = []() -> FILE * {
+            const char *path = getenv("MYCELIUM_VST_LOG");
+            return path != nullptr && *path ? fopen(path, "a") : nullptr;
+        }();
+        if (file != nullptr) {
+            fputs(text, file);
+            fflush(file);
+        }
     }
 };
 
@@ -182,6 +196,14 @@ public:
 };
 
 
+/** One control of a synth being started: a value, or a control bus it reads
+ * (`bus` >= 0), as an /s_new's arguments give them. */
+struct ControlSetting {
+    int index;
+    float value;
+    int bus;
+};
+
 class SCProcess {
 public:
     struct WorldStats {
@@ -222,6 +244,7 @@ public:
     // ======================
     SCNodeWalker rt_getNode(int destNode);
     void rt_setControlBusValue(int bus, float value);
+    float rt_getControlBusValue(int bus);
     bool rt_loadSynthDef(juce::MemoryBlock *block);
     void rt_freeGroup(int rootGroup);
     void rt_freeNode(int destNode);
@@ -230,6 +253,10 @@ public:
     SCErr rt_newGroup(int parentNode, int destGroup);
 
     int32_t rt_newSynth(int *hashname, int newId, int destNode);
+    /** A synth started with its controls, as /s_new starts one: every unit's
+     * constructor sees them, where values set after the start would reach it
+     * a block late (a `freq.lag` would glide in from the def's default). */
+    int32_t rt_newSynth(int *hashname, int newId, int destNode, const ControlSetting *controls, int count);
 
     SCErr rt_queryTree(int rootGroup, big_scpacket *packet, bool flagParameters = false);
     void rt_dumpTree();

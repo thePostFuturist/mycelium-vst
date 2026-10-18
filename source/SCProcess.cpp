@@ -338,6 +338,12 @@ void SCProcess::rt_setControlBusValue(int bus, float value) {
     world->mControlBus[bus] = value;
 }
 
+float SCProcess::rt_getControlBusValue(int bus) {
+    if ( world == nullptr || bus < 0 || bus >= world->mNumControlBusChannels )
+        return 0.0f;
+    return world->mControlBus[bus];
+}
+
 void SCProcess::rt_assignControlBus(int nodeId, int nodeParamIdx, int busIdx) {
     Node *node = rt_getNode(nodeId).node();
     if ( node == nullptr ) {
@@ -400,6 +406,44 @@ int32_t SCProcess::rt_newSynth(int *hashname, int newId, int destNode) {
     return graph->mNode.mID;
 }
 
+int32_t SCProcess::rt_newSynth(int *hashname, int newId, int destNode, const ControlSetting *controls, int count) {
+    GraphDef* def = World_GetGraphDef(world, hashname);
+    if ( def == nullptr ) {
+        logger.scprintf("Syntdef not found: %s\n", (char *) hashname);
+        return 0;
+    }
+    // The arguments as an OSC message's: a type tag string, then each control
+    // as its index and either a float or "c<bus>". Graph_New reads them.
+    small_scpacket packet;
+    packet.maketags(1 + 2 * count);
+    packet.addtag(',');
+    for (int k = 0; k < count; k++) {
+        packet.addtag('i');
+        packet.addi(controls[k].index);
+        if (controls[k].bus >= 0) {
+            char bus[16];
+            snprintf(bus, sizeof(bus), "c%d", controls[k].bus);
+            packet.addtag('s');
+            packet.adds(bus);
+        } else {
+            packet.addtag('f');
+            packet.addf(controls[k].value);
+        }
+    }
+    sc_msg_iter msg(packet.size(), packet.data());
+
+    Graph* graph = nullptr;
+    int err = Graph_New(world, def, newId, &msg, &graph, true);
+    if ( err ) {
+        logger.scprintf("Unable to create instance\n");
+        return 0;
+    }
+    if ( destNode != 0 ) {
+        Group_AddTail(rt_getNode(destNode).group(), &graph->mNode);
+    }
+    return graph->mNode.mID;
+}
+
 extern HashTable<struct UnitDef, Malloc>* gUnitDefLib;
 juce::StringArray SCProcess::getRegistredUnits() {
     juce::StringArray ret;
@@ -450,7 +494,8 @@ void SCProcess::quit() {
 int scprocess_scprintf(const char *fmt, va_list ap) {
     char buf[4096];
     int p = vsnprintf(buf, sizeof(buf), fmt, ap);
-    printf(buf);
+    printf("%s", buf);
+    SuperLogger::toFile(buf);
     juce::Logger::writeToLog(juce::String(buf));
     return p;
 }
