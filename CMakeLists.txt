@@ -13,9 +13,14 @@ project(Mycelium VERSION 0.6.0)
 
 enable_language(C CXX)
 
-# mycelium's Myc UGen pack: its myc/ directory (a checkout beside this one).
+# mycelium's Myc UGen pack: its myc/ directory. This repository is mycelium's
+# `vst/` submodule, so that is ../myc; a checkout beside mycelium's works too.
 if(NOT MYC_DIR)
-set(MYC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../mycelium/myc)
+	if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../myc/src/MycUGens.cpp)
+		set(MYC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../myc)
+	else()
+		set(MYC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../mycelium/myc)
+	endif()
 endif()
 if(NOT EXISTS ${MYC_DIR}/src/MycUGens.cpp)
 	message(FATAL_ERROR "MYC_DIR must be mycelium's myc/ directory; got '${MYC_DIR}'")

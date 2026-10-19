@@ -41,7 +41,10 @@ id (manufacturer `Mycl`, plug-in `Mycv`), and it still reads a PluginCollider
 
 ## Building
 
-The Myc pack's source is read from `../mycelium/myc` (or `-DMYC_DIR=`).
+This repository is mycelium's `vst/` submodule
+(`git submodule update --init --recursive vst` in mycelium fetches it with
+JUCE and SuperCollider). The Myc pack's source is read from `../myc` there, from
+`../mycelium/myc` in a checkout beside mycelium, or from `-DMYC_DIR=`.
 
 - Linux: `cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release && cmake --build
   build-linux --target Mycelium_VST3 mycelium_render`.
