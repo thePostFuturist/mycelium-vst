@@ -350,6 +350,7 @@ target_sources(Mycelium
 	source/SCPluginDriver.cpp
 	source/UIUGenJUCE.cpp
 	source/ui/PluginEditor.cpp
+	source/ui/FacadeEditor.cpp
 	source/ui/TreeViewItems.cpp
 	source/ui/DynamicViewPanel.cpp
 
@@ -368,9 +369,11 @@ target_compile_definitions(Mycelium
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0)
 
+juce_add_binary_data(MyceliumUIData SOURCES resources/ui/facade.jpg)
+
 target_link_libraries(Mycelium
     PRIVATE
-        # AudioPluginData           # If we'd created a binary data target, we'd link to it here
+        MyceliumUIData              # the editor's image (resources/ui/facade.jpg)
         juce::juce_audio_utils
         juce::juce_audio_formats
 		juce::juce_osc

@@ -20,6 +20,7 @@
 #include "PluginProcessor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "ui/PluginEditor.h"
+#include "ui/FacadeEditor.h"
 #include "NodeContainer.h"
 #include "UDPPort.h"
 
@@ -396,7 +397,7 @@ bool PluginColliderAudioProcessor::hasEditor() const {
 }
 
 juce::AudioProcessorEditor *PluginColliderAudioProcessor::createEditor() {
-    return new PluginColliderAudioProcessorEditor(*this);
+    return new FacadeEditor(*this);  // PluginColliderAudioProcessorEditor: the old PluginCollider UI
 }
 
 void PluginColliderAudioProcessor::parameterValueChanged(int parameterIndex, float newValue) {
